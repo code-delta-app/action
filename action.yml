@@ -46,6 +46,10 @@ inputs:
     description: "Post the summary as a pull-request comment."
     required: false
     default: "true"
+  upload-reports:
+    description: "Keep every report the scan writes (HTML reports, the dashboard, JSON, CSV) with the run as one download named codedelta-scan-reports, linked from the comment. Stored in your own repository's run, for your repository's retention period."
+    required: false
+    default: "true"
   sarif:
     description: "Upload findings as SARIF to the code-scanning tab."
     required: false
@@ -202,15 +206,39 @@ runs:
     # the PR best-effort. On a pull request from a FORK the default GITHUB_TOKEN
     # is read-only, so createComment returns 403; previously that failed
     # the step and the whole job went red on a clean outside contribution.
+    # Every report the scan wrote, kept with the run as one download (the comment said "Full report
+    # attached to this run." and the Action attached nothing). Named apart from the
+    # manual example workflow's own "codedelta-reports" upload, so the two never clash.
+    - name: Attach the reports to this run
+      id: reports
+      if: ${{ !cancelled() && inputs.upload-reports == 'true' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v6
+      with:
+        name: codedelta-scan-reports
+        path: ${{ runner.temp }}/cd-out
+        if-no-files-found: ignore
+        overwrite: true
+
     - name: Publish the report to the job summary
       if: ${{ inputs.comment == 'true' }}
       shell: bash
+      env:
+        REPORTS_URL: ${{ steps.reports.outputs.artifact-url }}
       run: |
         # composite steps run under `bash -eo pipefail`: with no comment file the
         # `ls | head` pipeline failed and killed this step, and the "Enforce
         # result" step that explains the exit code never ran
         md=$(ls "$RUNNER_TEMP"/cd-out/*_pr_comment.md 2>/dev/null | head -1 || true)
-        if [ -n "$md" ]; then cat "$md" >> "$GITHUB_STEP_SUMMARY"; fi
+        if [ -n "$md" ]; then
+          # the sentence about the reports is a link when they were attached, and is dropped when they were not
+          if [ -n "$REPORTS_URL" ]; then
+            python3 -c 'import sys,os; p=sys.argv[1]; s=open(p,encoding="utf-8").read(); open(p,"w",encoding="utf-8").write(s.replace("Full report attached to this run.", "[Full report attached to this run](%s)." % os.environ["REPORTS_URL"]))' "$md"
+          else
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read(); open(p,"w",encoding="utf-8").write(s.replace("Full report attached to this run. ", "").replace("Full report attached to this run.", ""))' "$md"
+          fi
+          cat "$md" >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Post PR comment
       if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
